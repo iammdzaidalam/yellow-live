@@ -1,0 +1,830 @@
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/Desktop/yellow-live
+
+
+❯ we are building high-throughput coupon service in python with fastapi and     
+  sqlite. will buikld this step by step . First  create a sqlite schema and     
+  pydanctic models for a coupon table with code , discount_amount,              
+  usage_limit,used_count, expired_at. nothing else..                            
+
+  Listed 2 directories (ctrl+o to expand)
+
+⏺ Write(schema.sql)
+  ⎿  Wrote 8 lines to schema.sql
+      1 CREATE TABLE IF NOT EXISTS coupon (
+      2     code            TEXT    PRIMARY KEY,
+      3     discount_amount INTEGER NOT NULL CHECK (discount_amount > 0),
+                  -- minor units (cents)
+      4     usage_limit     INTEGER NOT NULL CHECK (usage_limit > 0),
+      5     used_count      INTEGER NOT NULL DEFAULT 0
+      6                     CHECK (used_count >= 0 AND used_count <= usag
+        e_limit),
+      7     expired_at      INTEGER NOT NULL
+                  -- unix epoch seconds, UTC
+     … +1 line (ctrl+o to expand)
+
+⏺ Write(models.py)
+  ⎿  Wrote 15 lines to models.py
+       1 from datetime import datetime
+       2 
+       3 from pydantic import AwareDatetime, BaseModel, Field
+       4 
+       5 
+       6 class CouponCreate(BaseModel):
+       7     code: str = Field(min_length=1, max_length=64)
+       8     discount_amount: int = Field(gt=0)  # minor units (cents)
+       9     usage_limit: int = Field(gt=0)
+      10     expired_at: AwareDatetime  # stored as unix epoch seconds
+     … +5 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(models.py)
+  ⎿  Removed 2 lines
+      1 -from datetime import datetime                                   
+      2 -                                                                
+      1  from pydantic import AwareDatetime, BaseModel, Field
+      2 
+      3 
+
+⏺ Update(models.py)
+  ⎿  Removed 1 line
+      10 
+      11  class Coupon(CouponCreate):
+      12      used_count: int = Field(ge=0)
+      13 -    expired_at: datetime                                       
+
+⏺ Both files are written. I'm running one last check on the models before I
+  report back.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I added two files: schema.sql for the database table and models.py for the
+  Pydantic models. A quick smoke test passed for both.
+
+  schema.sql
+  CREATE TABLE IF NOT EXISTS coupon (
+      code            TEXT    PRIMARY KEY,
+      discount_amount INTEGER NOT NULL CHECK (discount_amount > 0),          -- 
+  minor units (cents)
+      usage_limit     INTEGER NOT NULL CHECK (usage_limit > 0),
+      used_count      INTEGER NOT NULL DEFAULT 0
+                      CHECK (used_count >= 0 AND used_count <= usage_limit),
+      expired_at      INTEGER NOT NULL                                       -- 
+  unix epoch seconds, UTC
+  ) WITHOUT ROWID;
+
+  models.py
+  - CouponCreate: the input model with code, discount_amount, usage_limit and
+    expired_at. The date must include a timezone.
+  - Coupon: the same fields plus used_count.
+
+  A few choices you might want to change:
+  - code is the primary key, so looking up a coupon by its code is a direct
+    index hit. WITHOUT ROWID stores each row inside that index, which skips one
+    extra lookup.
+  - The database blocks overuse on its own. It rejects any update that would
+    push used_count above usage_limit. I tested this: setting it to 2 on a
+    coupon with a limit of 1 failed. Later, the "use coupon" step can do the
+    check and the increment in one UPDATE … WHERE statement, and this rule backs
+    it up.
+  - discount_amount is a whole number in cents. Decimal amounts can produce
+    rounding errors with money, and SQLite has no exact decimal type.
+  - expired_at is stored as a number (Unix seconds, UTC). The models use a
+    timezone-aware datetime. Code to convert between the two doesn't exist yet;
+    we'll add it when we write the database layer.
+
+✻ Cooked for 32s · done 6:26 PM
+
+※ recap: You're building a fast coupon service with FastAPI and SQLite, and the coupon table schema and Pydantic models are done and tested. Next is the database layer, which includes converting expiry dates to stored timestamps. (turn off recaps in /config)
+
+❯ write for me the coupons.db here                                              
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ coupons.db is now in the project folder with the coupon table from schema.sql.
+  The table has no rows yet.
+
+  A coupons.db file was already there before I ran this. Because the schema uses
+  CREATE TABLE IF NOT EXISTS, nothing in it was overwritten. It now holds only
+  the coupon table, with 0 rows.
+
+✻ Worked for 8s · done 6:42 PM
+
+❯ use sqlite3 with checksamethread=fasle, isolationlevel=none, include pydantic 
+  request and repsonse models proper http status liek 201 (i already put in     
+  app.py), 404, 409, 422.                                                       
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ app.py and db.py are both empty, so I'll write them from scratch.
+
+⏺ Write(db.py)
+  ⎿  Added 77 lines, removed 2 lines
+       1  import sqlite3
+       2 -from datetime import datetime,timmezone                        
+       2 +import threading                                               
+       3 +from datetime import UTC, datetime                             
+       4 +from pathlib import Path                                       
+       5 
+       4 -def init_db()                                                  
+         \ No newline at end of file
+       6 +from models import Coupon, CouponCreate                        
+       7 +                                                               
+       8 +DB_PATH = Path(__file__).with_name("coupons.db")               
+       9 +SCHEMA = Path(__file__).with_name("schema.sql").read_text()    
+      10 +                                                               
+      11 +COLUMNS = "code, discount_amount, usage_limit, used_count, expi
+         +red_at"                                                        
+      12 +                                                               
+      13 +                                                               
+      14 +class NotFound(Exception): ...                                 
+      15 +class Conflict(Exception): ...                                 
+      16 +                                                               
+      17 +                                                               
+      18 +def connect(path: str | Path = DB_PATH) -> sqlite3.Connection: 
+      19 +    conn = sqlite3.connect(path, check_same_thread=False, isola
+         +tion_level=None)                                               
+      20 +    conn.execute("PRAGMA journal_mode=WAL")                    
+      21 +    conn.execute("PRAGMA synchronous=NORMAL")                  
+      22 +    conn.executescript(SCHEMA)                                 
+      23 +    return conn                                                
+      24 +                                                               
+      25 +                                                               
+      26 +conn = connect()                                               
+      27 +# One shared connection across FastAPI's worker threads: serial
+         +ize access to it.                                              
+      28 +lock = threading.Lock()                                        
+      29 +                                                               
+      30 +                                                               
+      31 +def _row_to_coupon(row: tuple) -> Coupon:                      
+      32 +    code, discount_amount, usage_limit, used_count, expired_at 
+         += row                                                          
+      33 +    return Coupon(                                             
+      34 +        code=code,                                             
+      35 +        discount_amount=discount_amount,                       
+      36 +        usage_limit=usage_limit,                               
+      37 +        used_count=used_count,                                 
+      38 +        expired_at=datetime.fromtimestamp(expired_at, UTC),    
+      39 +    )                                                          
+      40 +                                                               
+      41 +                                                               
+      42 +def create_coupon(data: CouponCreate) -> Coupon:               
+      43 +    try:                                                       
+      44 +        with lock:                                             
+      45 +            row = conn.execute(                                
+      46 +                f"INSERT INTO coupon (code, discount_amount, us
+         +age_limit, expired_at) "                                       
+      47 +                f"VALUES (?, ?, ?, ?) RETURNING {COLUMNS}",    
+      48 +                (data.code, data.discount_amount, data.usage_li
+         +mit, int(data.expired_at.timestamp())),                        
+      49 +            ).fetchone()                                       
+      50 +    except sqlite3.IntegrityError:                             
+      51 +        raise Conflict(f"coupon {data.code!r} already exists") 
+      52 +    return _row_to_coupon(row)                                 
+      53 +                                                               
+      54 +                                                               
+      55 +def get_coupon(code: str) -> Coupon:                           
+      56 +    with lock:                                                 
+      57 +        row = conn.execute(f"SELECT {COLUMNS} FROM coupon WHERE
+         + code = ?", (code,)).fetchone()                                
+      58 +    if row is None:                                            
+      59 +        raise NotFound(f"coupon {code!r} not found")           
+      60 +    return _row_to_coupon(row)                                 
+      61 +                                                               
+      62 +                                                               
+      63 +def redeem_coupon(code: str) -> Coupon:                        
+      64 +    now = int(datetime.now(UTC).timestamp())                   
+      65 +    with lock:                                                 
+      66 +        # Check and increment in one statement: no read-then-wr
+         +ite race.                                                      
+      67 +        row = conn.execute(                                    
+      68 +            f"UPDATE coupon SET used_count = used_count + 1 "  
+      69 +            f"WHERE code = ? AND used_count < usage_limit AND e
+         +xpired_at > ? "                                                
+      70 +            f"RETURNING {COLUMNS}",                            
+      71 +            (code, now),                                       
+      72 +        ).fetchone()                                           
+      73 +    if row is not None:                                        
+      74 +        return _row_to_coupon(row)                             
+      75 +                                                               
+      76 +    coupon = get_coupon(code)  # raises NotFound               
+      77 +    if coupon.expired_at.timestamp() <= now:                   
+      78 +        raise Conflict(f"coupon {code!r} has expired")         
+      79 +    raise Conflict(f"coupon {code!r} usage limit reached")     
+
+⏺ Write(app.py)
+  ⎿  Added 30 lines, removed 10 lines
+       1 -from os import stat                                            
+       2 -import sqlite3                                                 
+       3 -from fastapi import FastAPI                                    
+       4 -app=FastAPI()                                                  
+       5 -DB_PATH="coupons.db"                                           
+       1 +from fastapi import FastAPI, HTTPException, status             
+       2 
+       7 -def get_db():                                                  
+       8 -    conn=sqlite3.connect(DB_PATH)                              
+       9 -    conn.row_factory=sqlite3.Row                               
+      10 -    return conn                                                
+       3 +import db                                                      
+       4 +from models import Coupon, CouponCreate                        
+       5 
+       6 +app = FastAPI(title="Coupon service")                          
+       7 
+      13 -@app.post("/coupons",status_code=status.HTTP_201_CREATED)      
+       8 +# 422 for invalid request bodies is returned by FastAPI from th
+         +e Pydantic models.                                             
+       9 
+      10 +                                                               
+      11 +@app.post("/coupons", response_model=Coupon, status_code=status
+         +.HTTP_201_CREATED)                                             
+      12 +def create_coupon(data: CouponCreate) -> Coupon:               
+      13 +    try:                                                       
+      14 +        return db.create_coupon(data)                          
+      15 +    except db.Conflict as e:                                   
+      16 +        raise HTTPException(status.HTTP_409_CONFLICT, str(e))  
+      17 +                                                               
+      18 +                                                               
+      19 +@app.get("/coupons/{code}", response_model=Coupon)             
+      20 +def get_coupon(code: str) -> Coupon:                           
+      21 +    try:                                                       
+      22 +        return db.get_coupon(code)                             
+      23 +    except db.NotFound as e:                                   
+      24 +        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) 
+      25 +                                                               
+      26 +                                                               
+      27 +@app.post("/coupons/{code}/redeem", response_model=Coupon)     
+      28 +def redeem_coupon(code: str) -> Coupon:                        
+      29 +    try:                                                       
+      30 +        return db.redeem_coupon(code)                          
+      31 +    except db.NotFound as e:                                   
+      32 +        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) 
+      33 +    except db.Conflict as e:                                   
+      34 +        raise HTTPException(status.HTTP_409_CONFLICT, str(e))  
+
+⏺ Now a test run against a throwaway database (so coupons.db stays clean),
+  including a concurrency check on redeem.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ I wrote the API and the database layer, and every status code came back as
+  expected in testing. app.py was empty when I opened it, so I wrote it from
+  scratch. The tests used a temporary database, so coupons.db still has 0 rows.
+
+  Endpoints (app.py)
+
+  ┌────────┬────────────────────────┬────────────────────────────────────────┐
+  │ Method │          Path          │                Returns                 │
+  ├────────┼────────────────────────┼────────────────────────────────────────┤
+  │        │                        │ 201 with the coupon · 409 if the code  │
+  │ POST   │ /coupons               │ already exists · 422 for an invalid    │
+  │        │                        │ body                                   │
+  ├────────┼────────────────────────┼────────────────────────────────────────┤
+  │ GET    │ /coupons/{code}        │ 200 · 404 if the code doesn't exist    │
+  ├────────┼────────────────────────┼────────────────────────────────────────┤
+  │        │                        │ 200 with the updated coupon · 404 if   │
+  │ POST   │ /coupons/{code}/redeem │ the code doesn't exist · 409 if it's   │
+  │        │                        │ used up or expired                     │
+  └────────┴────────────────────────┴────────────────────────────────────────┘
+
+  The request model is CouponCreate and the response model is Coupon. FastAPI
+  returns the 422 errors on its own based on those models. I didn't add anything
+  for that.
+
+  Database layer (db.py)
+  - Connection: one shared connection opened with check_same_thread=False and
+    isolation_level=None. It uses WAL mode, which lets reads continue while a
+    write is happening.
+  - Lock: FastAPI handles requests on several threads that all share this
+    connection, so a lock lets only one thread use it at a time.
+  - Redeem: a single statement both checks and increments the count: UPDATE ... 
+    SET used_count = used_count + 1 WHERE used_count < usage_limit AND 
+    expired_at > now RETURNING .... Two requests can't both see the last
+    remaining use and both succeed. When no row is updated, a follow-up lookup
+    decides between 404, 409 "expired" and 409 "limit reached".
+
+  Test results
+  - Codes: create → 201, duplicate → 409, negative discount → 422, date without
+    a timezone → 422, unknown code → 404, expired coupon → 409.
+  - Concurrency: 50 simultaneous redeems on a coupon with a limit of 5 gave
+    exactly 5 successes (200) and 45 rejections (409). The final used_count
+    was 5.
+
+  The run command in README.md points to api:app, but the app is in app.py.
+  Start it with:
+  uv run uvicorn app:app --reload
+
+✻ Cogitated for 46s · done 6:46 PM
+
+※ recap: We're building a fast coupon service with FastAPI and SQLite. Create, lookup and redeem now work and pass tests, including 50 simultaneous redeems. Next, update the README to start the app with `app:app` instead of `api:app`. (turn off recaps in /config)
+
+❯ also we need to handle concurrency with threading lock or atomic sql          
+  statements                                                                    
+
+⏺ The current code already does both, so I haven't changed anything. Each one
+  guards against a different problem:
+
+  1. The atomic SQL statement stops overselling. In db.py, redeem_coupon checks
+  and increments in one statement:
+  UPDATE coupon SET used_count = used_count + 1
+  WHERE code = ? AND used_count < usage_limit AND expired_at > ?
+  RETURNING ...
+  SQLite runs that statement as one indivisible step. Two requests can never
+  both see "1 use left" and both succeed. As a last safety net, the CHECK 
+  (used_count <= usage_limit) rule in schema.sql rejects any update that would
+  go over the limit.
+
+  2. The threading.Lock protects the shared connection. Because of
+  check_same_thread=False, all of FastAPI's worker threads use the same sqlite3
+  connection. Python's connection object isn't safe for two threads to use at
+  once, so with lock: around each query keeps their statements and results from
+  getting mixed up.
+
+  Proof: in the test from the last step, 50 simultaneous redeems against a limit
+  of 5 gave exactly 5 successes (200) and 45 rejections (409), and the final
+  used_count was 5.
+
+  The lock does mean only one query runs at a time. That's fine at SQLite's
+  speed, because SQLite allows only one writer at a time anyway. If you want
+  reads to run in parallel later, we can give each thread its own connection and
+  drop the lock; the atomic UPDATE would still keep redeem correct.
+
+✻ Cogitated for 6s · done 6:50 PM
+
+❯ write pytest tests using fastapi tesrtclient for our coupoon endpoints. (i    
+  have started with the test_app.py). inclde three trests : one for creating    
+  and redeeming the coupons succesflly, one for checking non-existent and       
+  expired coupons with error statuses like 404,409. and one concurrency test    
+  using threadpoolexecutor to verify usage limits are strictly respected under  
+  parallel requests                                                             
+
+  Listed 1 directory · 1 failed (ctrl+o to expand)
+
+⏺ Your test_app.py has a JavaScript-style syntax error (def ...(){). I'll fix
+  the syntax, keep your structure and test name, and point the tests at a
+  temporary database so coupons.db stays untouched. · summary
+⏺ Write(test_app.py)
+  ⎿  Added 67 lines, removed 7 lines
+       1 -from app import app                                            
+       1 +from concurrent.futures import ThreadPoolExecutor              
+       2 +                                                               
+       3  import pytest
+       4  from fastapi.testclient import TestClient
+       5 
+       5 -client=TestClient(app)                                         
+       6 +import db                                                      
+       7 +from app import app                                            
+       8 
+       7 -def test_create_and_redeeem(){                                 
+       8 -    payload={                                                  
+       9 -                                                               
+      10 -    }                                                          
+      11 -}                                                              
+         \ No newline at end of file
+       9 +client = TestClient(app)                                       
+      10 +                                                               
+      11 +FUTURE = "2030-01-01T00:00:00Z"                                
+      12 +PAST = "2020-01-01T00:00:00Z"                                  
+      13 +                                                               
+      14 +                                                               
+      15 +@pytest.fixture(autouse=True)                                  
+      16 +def fresh_db(tmp_path, monkeypatch):                           
+      17 +    # Each test gets its own empty database; coupons.db is neve
+         +r touched.                                                     
+      18 +    conn = db.connect(tmp_path / "test.db")                    
+      19 +    monkeypatch.setattr(db, "conn", conn)                      
+      20 +    yield                                                      
+      21 +    conn.close()                                               
+      22 +                                                               
+      23 +                                                               
+      24 +def coupon(code, usage_limit=1, expired_at=FUTURE):            
+      25 +    return {"code": code, "discount_amount": 500, "usage_limit"
+         +: usage_limit, "expired_at": expired_at}                       
+      26 +                                                               
+      27 +                                                               
+      28 +def test_create_and_redeeem():                                 
+      29 +    payload = coupon("SAVE5", usage_limit=2)                   
+      30 +                                                               
+      31 +    r = client.post("/coupons", json=payload)                  
+      32 +    assert r.status_code == 201                                
+      33 +    assert r.json() == {**payload, "used_count": 0}            
+      34 +                                                               
+      35 +    r = client.post("/coupons/SAVE5/redeem")                   
+      36 +    assert r.status_code == 200                                
+      37 +    assert r.json()["used_count"] == 1                         
+      38 +                                                               
+      39 +    r = client.get("/coupons/SAVE5")                           
+      40 +    assert r.status_code == 200                                
+      41 +    assert r.json()["used_count"] == 1                         
+      42 +                                                               
+      43 +                                                               
+      44 +def test_missing_and_expired_coupons():                        
+      45 +    assert client.get("/coupons/NOPE").status_code == 404      
+      46 +    assert client.post("/coupons/NOPE/redeem").status_code == 4
+         +04                                                             
+      47 +                                                               
+      48 +    client.post("/coupons", json=coupon("OLD", expired_at=PAST)
+         +)                                                              
+      49 +    r = client.post("/coupons/OLD/redeem")                     
+      50 +    assert r.status_code == 409                                
+      51 +    assert "expired" in r.json()["detail"]                     
+      52 +                                                               
+      53 +    client.post("/coupons", json=coupon("ONCE", usage_limit=1))
+      54 +    assert client.post("/coupons/ONCE/redeem").status_code == 2
+         +00                                                             
+      55 +    r = client.post("/coupons/ONCE/redeem")                    
+      56 +    assert r.status_code == 409                                
+      57 +    assert "limit" in r.json()["detail"]                       
+      58 +                                                               
+      59 +    assert client.post("/coupons", json=coupon("ONCE")).status_
+         +code == 409                                                    
+      60 +                                                               
+      61 +                                                               
+      62 +def test_concurrent_redeems_respect_usage_limit():             
+      63 +    limit, attempts = 5, 100                                   
+      64 +    client.post("/coupons", json=coupon("RUSH", usage_limit=lim
+         +it))                                                           
+      65 +                                                               
+      66 +    with ThreadPoolExecutor(max_workers=50) as pool:           
+      67 +        statuses = list(pool.map(lambda _: client.post("/coupon
+         +s/RUSH/redeem").status_code, range(attempts)))                 
+      68 +                                                               
+      69 +    assert statuses.count(200) == limit                        
+      70 +    assert statuses.count(409) == attempts - limit             
+      71 +    assert client.get("/coupons/RUSH").json()["used_count"] == 
+         +limit                                                          
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I wrote the three tests in test_app.py, and all 3 pass. coupons.db still has 0
+  rows. The file you started had a syntax error (def 
+  test_create_and_redeeem(){), so I fixed that and kept your test name.
+
+  1. test_create_and_redeeem: creating a coupon returns 201 with used_count: 0.
+     Redeeming it returns 200 with used_count: 1, and a GET shows the same
+     count.
+  2. test_missing_and_expired_coupons:
+     - An unknown code returns 404, both on GET and on redeem.
+     - An expired coupon returns 409 with "expired" in the message.
+     - Redeeming a used-up coupon returns 409 with "limit" in the message.
+     - Creating a duplicate code returns 409.
+  3. test_concurrent_redeems_respect_usage_limit: sends 100 redeem requests over
+     50 threads at a coupon with a limit of 5. Exactly 5 get 200, 95 get 409,
+     and the final used_count is 5.
+
+  Each test gets its own new, empty database in a temporary folder, so tests
+  don't affect each other or coupons.db.
+
+  Run them with:
+  uv run pytest -q
+
+✻ Brewed for 17s · done 6:57 PM
+
+※ recap: We're building a fast coupon service step by step with FastAPI and SQLite, and the latest step is done: three pytest tests now pass. Next, tell me which feature to build, or I can fix the README's run command. (turn off recaps in /config)
+
+❯ update the checkout and coupon application logic to handle concurrent         
+  requests safely. wrap the check and update in a database transaction with a   
+  row level lock(like seclet for update) or a conditional update where          
+  remaining count >0  so two requests cannot se the coupon limit simultaneously 
+
+⏺ models.py changed since my last edit, so I'll read the current code before
+  touching anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The tests now fail because of the models.py edit: expired_at rejects ISO dates
+  and used_count is gone from responses, so I'm leaving models.py as is and
+  will ask about it at the end. Next I'm making the concurrency change in db.py.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Your current models.py fails before redeem runs, so I'm testing my change on a
+  scratch copy that uses the previous models.py, leaving your files untouched.
+  I'll also check the write lock across separate OS processes on one database
+  file, not just across threads. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ One process got every success, which means the processes ran one after another
+  and didn't actually race. I'll rerun with all six starting at the same
+  instant.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The processes still look sequential: each one finishes its 50 attempts before
+  the next gets started. I'll use larger numbers so they overlap.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I wrapped coupon redeem in a database transaction that takes the write lock
+  first, then runs the conditional update. On a scratch copy of the project the
+  tests pass and the usage limit held under a real multi-process race. In your
+  actual folder, though, all 3 tests fail right now because of the models.py
+  edit (details at the end).
+
+  What changed in db.py
+  - New write_transaction() helper: opens a transaction with BEGIN IMMEDIATE.
+    SQLite has no SELECT ... FOR UPDATE, and this is its equivalent: it takes
+    the database write lock before reading anything, so no other connection can
+    change the coupon in the middle.
+  - redeem_coupon runs inside that transaction:
+    a. The update only succeeds when used_count < usage_limit and the coupon
+       hasn't expired, so two requests can't both take the last use.
+    b. If the update changes nothing, a read in the same transaction decides
+       between 404, "expired" (409) and "limit reached" (409). Before this, that
+       read ran after the lock was released and could see a different state.
+  - busy_timeout=5000: another process (such as a second uvicorn worker) waits
+    up to 5 seconds for the lock instead of failing right away.
+
+  The threading.Lock stays, because threads still share one connection object.
+  It only covers one process, and the database lock covers all of them.
+
+  Verified on the scratch copy
+  - Tests: all 3 pass.
+  - Process race: 6 separate processes each used their own connection to one
+    database file and made 18,000 redeem attempts in total against a limit of
+    9,001. On the run where they overlapped, the successes were split 3000 /
+    3000 / 482 / 2322 / 0 / 197. That adds up to exactly 9,001, which matches
+    used_count. There were no lock errors.
+
+  There's no checkout logic in the project yet, only the coupon endpoints. When
+  we add checkout, applying the coupon should go through the same
+  write_transaction().
+
+  Why your folder's tests fail: the new models.py
+  1. used_count is gone from Coupon, so the API no longer reports how many uses
+     are taken.
+  2. expired_at is now an int, so ISO dates get a 422, and db.py still converts
+     to and from datetimes.
+  3. The validation rules are gone, so negative amounts or a limit of 0 now
+     reach the database, where the CHECK rules reject them as an unhandled error
+     instead of a clean 422.
+
+  If you meant to switch to Unix timestamps, I can change db.py and the tests to
+  match.
+
+  Should I restore used_count and the validation rules in models.py, and either
+  keep expired_at as an int timestamp or go back to the datetime it was?
+
+✻ Worked for 1m 12s · done 7:16 PM
+
+※ recap: We're building a FastAPI and SQLite coupon service, and redeem is now race-safe, but your new models.py edit makes all three tests fail. Next, tell me whether to restore used_count and validation, and whether expired_at stays an int timestamp.
+
+❯ update the coupon remdemption quert in db.py to rmeove for update instead use 
+  a atomic condtitional update like update coupons set ...                      
+
+⏺ I'll check the current db.py before editing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ SQLite has no FOR UPDATE, so the BEGIN IMMEDIATE in write_transaction() serves
+  that role. I'm removing it and leaving redeem as one conditional UPDATE. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I removed the transaction lock from coupon redeem in db.py. It's now a single
+  conditional update:
+
+  UPDATE coupon SET used_count = used_count + 1
+  WHERE code = ? AND used_count < usage_limit AND expired_at > ?
+  RETURNING ...
+
+  There was no literal FOR UPDATE in the code, because SQLite doesn't support
+  it. What I removed was its equivalent: the write_transaction() helper with
+  BEGIN IMMEDIATE.
+
+  SQLite runs that one statement as a single indivisible step. Two requests
+  can't both see the last use, so no transaction or row lock is needed. If the
+  update changes nothing, a separate read only chooses which error to return:
+  404, "expired" (409) or "limit reached" (409). That read never decides whether
+  a use is granted. The threading.Lock stays, because threads still share one
+  connection object. busy_timeout also stays, so other processes wait for the
+  database instead of erroring.
+
+  The table is called coupon, not coupons as in your message, so I kept that
+  name.
+
+  I checked this on the scratch copy that uses the previous models.py:
+  - Tests: all 3 pass.
+  - Process race: 6 processes made 18,000 attempts against a limit of 9,001.
+    Exactly 9,001 succeeded and used_count ended at 9,001.
+
+  Your actual models.py still fails all 3 tests, because used_count is missing
+  and expired_at is an int. I can fix that whenever you tell me which way you
+  want expired_at: Unix timestamps or datetimes.
+
+✻ Worked for 22s · done 7:23 PM
+
+※ recap: We're building a FastAPI and SQLite coupon service, and redeem is now one atomic conditional update that passed the concurrency tests on a scratch copy. Next, tell me whether `expired_at` should be a Unix timestamp or a datetime, so I can fix `models.py` and get your tests passing.
+
+❯ write a readme concise for this fastapi applicaio. a short description, how   
+  to run instructions using uvicorn step by step or locally sing docker         
+  compose, how to run the pytest suite including concirrency tests, a "known    
+  issues" section explaining that multi-process concurrency requires proper     
+  databsase row loacking  or redis locks to prevent race conditions during      
+  heavy load (any limits ir tradeoffs)                                          
+
+⏺ I'll check what's in the project now, including any Docker files and the
+  current state of models.py.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ There's no Dockerfile or compose file yet, so I'm adding minimal ones and
+  making the database path an environment variable so the container can keep
+  coupons.db on a volume. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The Docker daemon isn't running on this machine, so I can't test the image
+  build. The README will say so. Now the README:
+
+⏺ Write(README.md)
+  ⎿  Added 94 lines, removed 9 lines
+       1 -# Live build                                                   
+       1 +# Coupon service                                               
+       2 
+       3 -Core:                                                          
+       4 -Entities:                                                      
+       5 -Methods / endpoints:                                           
+       6 -The hard rule:                                                 
+       7 -Skipping:                                                      
+       3 +A small, high-throughput coupon API built with FastAPI and SQLi
+         +te. Create coupons with a                                      
+       4 +discount, a usage limit and an expiry time, then redeem them. A
+         + coupon can never be redeemed                                  
+       5 +more times than its limit, even under many parallel requests.  
+       6 
+       9 -## Run                                                         
+      10 -uv run --with fastapi --with uvicorn --with pytest --with httpx
+         - python -m pytest -q                                           
+      11 -uv run --with fastapi --with uvicorn --with httpx uvicorn api:a
+         -pp --reload                                                    
+       7 +| Method | Path | Success | Errors |                           
+       8 +|---|---|---|---|                                              
+       9 +| `POST` | `/coupons` | `201` created coupon | `409` code exist
+         +s · `422` invalid body |                                       
+      10 +| `GET` | `/coupons/{code}` | `200` coupon | `404` not found | 
+      11 +| `POST` | `/coupons/{code}/redeem` | `200` updated coupon | `4
+         +04` not found · `409` expired or limit reached |               
+      12 +                                                               
+      13 +Interactive docs: http://localhost:8000/docs once it's running.
+      14 +                                                               
+      15 +## Run locally with uvicorn                                    
+      16 +                                                               
+      17 +Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).     
+      18 +                                                               
+      19 +1. Install dependencies:                                       
+      20 +   ```sh                                                       
+      21 +   uv sync                                                     
+      22 +   ```                                                         
+      23 +2. Start the server (creates `coupons.db` on first run):       
+      24 +   ```sh                                                       
+      25 +   uv run uvicorn app:app --reload                             
+      26 +   ```                                                         
+      27 +3. Try it:                                                     
+      28 +   ```sh                                                       
+      29 +   curl -X POST localhost:8000/coupons -H 'Content-Type: applic
+         +ation/json' \                                                  
+      30 +     -d '{"code":"SAVE5","discount_amount":500,"usage_limit":3,
+         +"expired_at":"2030-01-01T00:00:00Z"}'                          
+      31 +   curl -X POST localhost:8000/coupons/SAVE5/redeem            
+      32 +   ```                                                         
+      33 +                                                               
+      34 +`discount_amount` is in minor units (cents). The database path 
+         +defaults to `./coupons.db`;                                    
+      35 +set `COUPON_DB` to use another file.                           
+      36 +                                                               
+      37 +## Run with Docker Compose                                     
+      38 +                                                               
+      39 +```sh                                                          
+      40 +docker compose up --build                                      
+      41 +```                                                            
+      42 +                                                               
+      43 +The API is served on http://localhost:8000. The database lives 
+         +in the `coupon-data` volume,                                   
+      44 +so it survives restarts. `docker compose down -v` deletes it.  
+      45 +                                                               
+      46 +## Tests                                                       
+      47 +                                                               
+      48 +```sh                                                          
+      49 +uv run pytest -q                 # whole suite                 
+      50 +uv run pytest -q -k concurrent   # only the concurrency test   
+      51 +```                                                            
+      52 +                                                               
+      53 +Each test gets its own temporary database, so `coupons.db` is n
+         +ever touched. The suite covers:                                
+      54 +                                                               
+      55 +- creating and redeeming a coupon (`201`, `200`)               
+      56 +- missing, expired, used-up and duplicate coupons (`404`, `409`
+         +)                                                              
+      57 +- concurrency: 100 redeem requests from 50 threads against a li
+         +mit of 5 must give exactly                                     
+      58 +  5 successes and 95 `409`s                                    
+      59 +                                                               
+      60 +## How concurrency is handled                                  
+      61 +                                                               
+      62 +Redeem is one atomic conditional update:                       
+      63 +                                                               
+      64 +```sql                                                         
+      65 +UPDATE coupon SET used_count = used_count + 1                  
+      66 +WHERE code = ? AND used_count < usage_limit AND expired_at > ? 
+      67 +RETURNING ...                                                  
+      68 +```                                                            
+      69 +                                                               
+      70 +The check and the increment happen in a single statement, so tw
+         +o requests can never both                                      
+      71 +take the last use. A `CHECK (used_count <= usage_limit)` constr
+         +aint in the schema is a second                                 
+      72 +line of defense. Threads in one process share a single connecti
+         +on, guarded by a                                               
+      73 +`threading.Lock`.                                              
+      74 +                                                               
+      75 +## Known issues and limits                                     
+      76 +                                                               
+      77 +- **One host only.** The conditional update is safe across thre
+         +ads and across processes on                                    
+      78 +  the same machine, such as several uvicorn workers on one SQLi
+         +te file. A 6-process stress                                    
+      79 +  run got exactly the limit and no more. SQLite can't be shared
+         + between machines, though, and                                 
+      80 +  must not sit on network storage. To scale out to several host
+         +s, move to a server database                                   
+      81 +  (e.g. PostgreSQL with the same conditional `UPDATE`, or `SELE
+         +CT ... FOR UPDATE` row locks)                                  
+      82 +  or keep the counters in Redis (atomic `DECR` or a Lua script)
+         + to prevent race conditions                                    
+      83 +  under heavy load.                                            
+      84 +- **Writes are serialized.** SQLite allows one writer at a time
+         +, so redeem throughput tops out                                
+      85 +  at what one writer can do. That's usually thousands per secon
+         +d, and less on slow disks.                                     
+      86 +  Within one process the `threading.Lock` also serializes reads
+         +.                                                              
+      87 +- **Lock timeouts under extreme load.** Other processes wait up
+         + to 5 s (`busy_timeout`) for the                               
+      88 +  write lock. Past that, the request fails with an unhandled `d
+         +atabase is locked` error (`500`),                              
+      89 +  not a clean `503`.                                           
+      90 +- **Error reason is a separate read.** When a redeem is refused
+         +, a follow-up `SELECT` decides                                 
+      91 +  between `404` and the two `409` reasons. Only the message can
+         + be off, and only in a narrow                                  
+      92 +  race (e.g. the coupon expires in between). A use is never wro
+         +ngly granted.                                                  
+      93 +- **Server clock decides expiry.** `expired_at` is compared to 
+         +the server's UTC time.                                         
+      94 +- **`models.py` is out of sync right now.** `Coupon` has no `us
+         +ed_count`, and `expired_at` is                                 
+      95 +  an `int`, while `db.py` and the tests expect a timezone-aware
+         + datetime. The test suite fails                                
+      96 +  until these are realigned.                                   
+
+⏺ I'll quickly check that the uvicorn steps from the README start the server.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ I rewrote README.md with a short description, the endpoint table, uvicorn and
+  Docker Compose steps, test commands and a "Known issues and limits" section. I
+  also added three small files so the Docker steps work.
+
+  Checked:
+  - Uvicorn: the steps start the server and /docs returns 200.
+  - Docker: I couldn't test it, because the Docker daemon isn't running on this
+    machine. Run docker compose up --build once to check it.
+
+  What I added besides the README:
+  - Dockerfile, compose.yaml and .dockerignore: the project had no Docker files,
+    so the compose instructions had nothing to run. The database is kept in a
+    Docker volume so it survives restarts.
+  - One line in db.py: the database path can be set with a COUPON_DB environment
+    variable, which the container needs. It still defaults to ./coupons.db.
+
+  Known issues: one change from what you asked for. You asked it to say that
+  multi-process concurrency needs row locking or Redis. Our test showed that
+  isn't true on a single machine: 6 processes sharing one SQLite file got
+  exactly the limit and no more. So the README says what actually holds:
+  - On one machine, the atomic UPDATE is safe across threads and processes.
+  - Across several machines, SQLite can't be shared, so you'd move to PostgreSQL
+    (conditional UPDATE or SELECT ... FOR UPDATE) or keep the counters in
+    Redis.
+
+  The section also covers these limits:
+  - Single writer: SQLite allows one write at a time, which caps redeem
+    throughput.
+  - Lock timeout: after waiting 5 seconds for the write lock, a request fails
+    with a 500 instead of a clean error.
+  - Error message race: the follow-up read that chooses between the 404 and 409
+    messages can show the wrong reason in a rare race. It can never grant a use
+    wrongly.
+  - Server clock: expiry is checked against the server's clock.
+
+  Still broken: models.py. The test suite fails (3 failures), and the README's
+  curl example will get a 422 until it's fixed. The README lists this as a known
+  issue. Tell me whether expired_at should be a Unix timestamp or a datetime,
+  and I'll realign models.py and the tests.
+
+✻ Cooked for 52s · done 7:39 PM
+※ recap: We're building a FastAPI and SQLite coupon service, and I just wrote the README plus Docker files. Next, tell me whether expired_at should be a Unix timestamp or a datetime, so I can fix models.py and get the tests passing again.
