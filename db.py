@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -6,7 +7,7 @@ from pathlib import Path
 
 from models import Coupon, CouponCreate
 
-DB_PATH = Path(__file__).with_name("coupons.db")
+DB_PATH = Path(os.environ.get("COUPON_DB", Path(__file__).with_name("coupons.db")))
 SCHEMA = Path(__file__).with_name("schema.sql").read_text()
 
 COLUMNS = "code, discount_amount, usage_limit, used_count, expired_at"
